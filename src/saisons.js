@@ -33,7 +33,18 @@ const MOIS_SAISON = { printemps: [3, 4, 5], ete: [6, 7, 8], automne: [9, 10, 11]
 // `frequence_jours` (qui avait été calculée pour la saison d'ajout de la plante).
 // Ne supprime ni ne modifie aucun champ existant.
 export function migrerTache(task, saisonAjout) {
-  if (task.frequences && typeof task.frequences === "object") return task;
+  if (task.frequences && typeof task.frequences === "object") {
+    // Compléter une table partielle (saison manquante) et garder une frequence_jours
+    // pour rester lisible par une ancienne version de l'appli.
+    const vals = SAISONS.map(s => Number(task.frequences[s])).filter(v => Number.isFinite(v) && v > 0);
+    const defaut = Number(task.frequence_jours) || vals[0] || 7;
+    const frequences = {};
+    for (const s of SAISONS) {
+      const v = Number(task.frequences[s]);
+      frequences[s] = Number.isFinite(v) && v >= 0 && task.frequences[s] !== "" && task.frequences[s] != null ? v : defaut;
+    }
+    return { ...task, frequences, frequence_jours: Number(task.frequence_jours) || vals[0] || 7 };
+  }
   const base = Number(task.frequence_jours) || 7;
   const coefs = COEFS[task.type] || COEFS.taille;
   const ref = coefs[saisonAjout] || 1;
@@ -47,9 +58,10 @@ export function migrerTache(task, saisonAjout) {
 }
 
 export function migrerPlante(p) {
-  if (!p || !Array.isArray(p.taches)) return p;
+  if (!p || typeof p !== "object") return p;
+  const taches = Array.isArray(p.taches) ? p.taches.filter(t => t && typeof t === "object" && t.type) : [];
   const saisonAjout = saisonDe(p.ajoutee || Date.now());
-  return { ...p, taches: p.taches.map(t => migrerTache(t, saisonAjout)) };
+  return { ...p, taches: taches.map(t => migrerTache(t, saisonAjout)) };
 }
 
 export function frequencePour(task, saison) {
@@ -92,6 +104,15 @@ export function prochaineDate(plant, task, lat, now = new Date()) {
   // elle reprend au début de la prochaine saison où elle est active.
   if (next && next < debutJour(now) && frequencePour(task, saisonDe(now, lat)) === 0) {
     next = debutProchaineSaisonActive(now, task, lat);
+  } else if (next && next < debutJour(now)) {
+    // Si une saison en pause a eu lieu depuis, la tâche repart au début de la saison active
+    // actuelle au lieu de rester "en retard" depuis l'an dernier.
+    let reprise = null;
+    for (let d = new Date(next.getFullYear(), next.getMonth() + 1, 1); d <= now; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) {
+      const avant = ajouterJours(d, -1);
+      if (frequencePour(task, saisonDe(avant, lat)) === 0 && frequencePour(task, saisonDe(d, lat)) > 0) reprise = d;
+    }
+    if (reprise) next = reprise;
   }
   const report = plant.reporte_au?.[task.type];
   if (next && report && new Date(report) > next && (!last || new Date(report) > new Date(last))) next = debutJour(report);
@@ -109,7 +130,7 @@ export function occurrencesDuMois(plant, task, y, m, lat) {
   const res = [];
   let d = prochaineDate(plant, task, lat);
   let garde = 0;
-  while (d && d < fin && garde++ < 400) {
+  while (d && d < fin && garde++ < 20000) {
     if (d >= debut) res.push(d.getDate());
     d = occurrenceSuivante(d, task, lat);
   }

@@ -43,3 +43,16 @@ const vieux = { ...m, derniere_action: { engrais: "2026-05-10T09:00:00Z" } };
 const e2 = prochaineDate(vieux, m.taches[1], 48, new Date(2026, 11, 12));
 assert.equal(e2.getFullYear(), 2027); assert.equal(e2.getMonth(), 2); assert.equal(e2.getDate(), 1);
 console.log("OK — pause saisonnière");
+// Tâche nulle / taches pas un tableau : pas de plantage
+assert.deepEqual(migrerPlante({ nom: "a", taches: [null, { type: "arrosage", frequence_jours: 5 }] }).taches.length, 1);
+assert.deepEqual(migrerPlante({ nom: "a", taches: "oops" }).taches, []);
+// Table partielle complétée + frequence_jours gardée
+const part = migrerPlante({ nom: "b", taches: [{ type: "arrosage", frequences: { printemps: 7, hiver: 0 } }] }).taches[0];
+assert.deepEqual(part.frequences, { printemps: 7, ete: 7, automne: 7, hiver: 0 }); assert.equal(part.frequence_jours, 7);
+// Engrais fait en octobre, pas fait pendant l'hiver : au printemps il reprend le 1er mars, pas "en retard depuis octobre"
+const eng = prochaineDate({ ...m, derniere_action: { engrais: "2026-10-01T09:00:00Z" } }, m.taches[1], 48, new Date(2027, 3, 10));
+assert.equal(eng.getFullYear(), 2027); assert.equal(eng.getMonth(), 2); assert.equal(eng.getDate(), 1);
+// Arrosage quotidien très en retard : le calendrier affiche quand même le mois
+const quot = migrerPlante({ nom: "c", ajoutee: "2025-01-01T00:00:00Z", derniere_action: {}, taches: [{ type: "brumisation", frequence_jours: 1 }] });
+assert.ok(occurrencesDuMois(quot, quot.taches[0], 2027, 0).length >= 28);
+console.log("OK — corrections de la revue");

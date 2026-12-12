@@ -14,11 +14,14 @@ const TASK_ICONS = {
 };
 
 export default function App() {
+  // Si la lecture échoue, on n'écrit plus rien pour ne jamais écraser les plantes enregistrées.
+  const lectureOk = useRef(true);
   const [plants, setPlants] = useState(() => {
     try {
       const brut = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
-      return Array.isArray(brut) ? brut.map(migrerPlante) : [];
-    } catch { return []; }
+      if (!Array.isArray(brut)) { lectureOk.current = false; return []; }
+      return brut.map(p => { try { return migrerPlante(p); } catch { return p; } }).filter(p => p && typeof p === "object");
+    } catch { lectureOk.current = false; return []; }
   });
   const [saveError, setSaveError] = useState("");
   const [selectedDay, setSelectedDay] = useState(null);
@@ -41,9 +44,20 @@ export default function App() {
   const fileRef = useRef();
 
   useEffect(() => {
+    if (!lectureOk.current) { setSaveError("⚠️ Tes plantes enregistrées n'ont pas pu être lues. Rien n'a été effacé ; préviens-moi avant de continuer."); return; }
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(plants)); setSaveError(""); }
     catch (e) { setSaveError("⚠️ Impossible d'enregistrer (mémoire du navigateur pleine ?). Fais une sauvegarde avant de fermer l'appli."); }
   }, [plants]);
+
+  // Appli ouverte dans deux onglets : on recharge la liste quand l'autre onglet enregistre
+  useEffect(() => {
+    const onStorage = (e) => {
+      if (e.key !== STORAGE_KEY || !e.newValue) return;
+      try { const l = JSON.parse(e.newValue); if (Array.isArray(l)) setPlants(l.map(migrerPlante)); } catch {}
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   useEffect(() => {
     if (navigator.geolocation) {
@@ -275,11 +289,22 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
         const data = JSON.parse(reader.result);
         const liste = Array.isArray(data) ? data : data?.plantes;
         if (!Array.isArray(liste) || !liste.every(p => p && typeof p === "object" && p.nom)) throw new Error("Ce fichier n'est pas une sauvegarde Mon Jardin");
-        const ids = new Set(plants.map(p => p.id));
-        const nouvelles = liste.filter(p => !ids.has(p.id)).map(migrerPlante);
+        // Photos : seulement des images intégrées (pas de lien vers un site extérieur)
+        const nettoyer = (p) => ({ ...migrerPlante(p), photo: typeof p.photo === "string" && p.photo.startsWith("data:image/") ? p.photo : undefined });
+        const dedoublonner = (existantes, liste) => {
+          const ids = new Set(existantes.map(p => p.id));
+          const res = [];
+          for (const p of liste) {
+            if (p.id != null && ids.has(p.id)) continue;
+            const id = p.id != null ? p.id : Date.now() + Math.random();
+            ids.add(id); res.push(nettoyer({ ...p, id }));
+          }
+          return res;
+        };
+        const nouvelles = dedoublonner(plants, liste);
         const dejaLa = liste.length - nouvelles.length;
         if (!window.confirm(`Ajouter ${nouvelles.length} plante(s) ?` + (dejaLa ? `\n(${dejaLa} déjà présente(s), elles ne seront pas modifiées)` : "") + "\nTes plantes actuelles sont conservées.")) return;
-        setPlants(prev => [...prev, ...nouvelles]);
+        setPlants(prev => [...prev, ...dedoublonner(prev, liste)]);
         setBackupMsg(`✅ ${nouvelles.length} plante(s) ajoutée(s)` + (dejaLa ? `, ${dejaLa} déjà présente(s)` : ""));
       } catch (err) { setBackupMsg("❌ " + err.message); }
     };
