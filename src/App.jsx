@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { SAISONS, SAISON_LABEL, SAISON_ICON, saisonDe, migrerPlante, frequencePour, prochaineDate, joursRestants, occurrencesDuMois } from "./saisons.js";
 
 const STORAGE_KEY = "mes-plantes-v1";
 const MONTHS_FR = ["Jan","Fév","Mar","Avr","Mai","Jun","Jul","Aoû","Sep","Oct","Nov","Déc"];
@@ -14,8 +15,15 @@ const TASK_ICONS = {
 
 export default function App() {
   const [plants, setPlants] = useState(() => {
-    try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]"); } catch { return []; }
+    try {
+      const brut = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+      return Array.isArray(brut) ? brut.map(migrerPlante) : [];
+    } catch { return []; }
   });
+  const [saveError, setSaveError] = useState("");
+  const [selectedDay, setSelectedDay] = useState(null);
+  const [backupMsg, setBackupMsg] = useState("");
+  const importRef = useRef();
   const [view, setView] = useState("home");
   const [selectedPlant, setSelectedPlant] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -33,7 +41,8 @@ export default function App() {
   const fileRef = useRef();
 
   useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(plants)); } catch {}
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(plants)); setSaveError(""); }
+    catch (e) { setSaveError("⚠️ Impossible d'enregistrer (mémoire du navigateur pleine ?). Fais une sauvegarde avant de fermer l'appli."); }
   }, [plants]);
 
   useEffect(() => {
@@ -51,12 +60,8 @@ export default function App() {
     setShowKeyInput(false);
   };
 
-  const getSeason = (month, lat = 48) => {
-    const s = lat >= 0
-      ? ["Hiver","Hiver","Printemps","Printemps","Printemps","Été","Été","Été","Automne","Automne","Automne","Hiver"]
-      : ["Été","Été","Automne","Automne","Automne","Hiver","Hiver","Hiver","Printemps","Printemps","Printemps","Été"];
-    return s[month];
-  };
+  const getSeason = (month, lat = 48) => SAISON_LABEL[saisonDe(new Date(2000, month, 15), lat)];
+  const saisonActuelle = saisonDe(new Date(), location?.lat);
 
   const handleFileChange = (e) => {
     const file = e.target.files[0];
@@ -110,8 +115,8 @@ export default function App() {
     const prompt = `Tu es un expert en botanique et jardinage. Analyse cette photo de plante.
 Contexte : Localisation ${locationStr}, saison ${seasonInfo}, date ${now.toLocaleDateString("fr-FR")}.
 Réponds UNIQUEMENT en JSON valide (sans backticks) :
-{"nom":"...","nom_latin":"...","emoji":"...","description":"...","luminosite":"...","humidite":"...","difficulte":"...","conseils_saison":"...","taches":[{"type":"arrosage","frequence_jours":7,"description":"...","mois_actifs":[1,2,3,4,5,6,7,8,9,10,11,12]}]}
-Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. Adapte les fréquences à la saison et au climat local.`;
+{"nom":"...","nom_latin":"...","emoji":"...","description":"...","luminosite":"...","humidite":"...","difficulte":"...","conseils_saison":"...","taches":[{"type":"arrosage","frequences":{"printemps":7,"ete":5,"automne":10,"hiver":14},"description":"..."}]}
+Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. "frequences" = nombre de jours entre deux fois pour CHAQUE saison (0 = pas pendant cette saison, ex. pas d'engrais en hiver). Plante d'intérieur en appartement chauffé : arrosages nettement plus espacés en automne et en hiver. N'ajoute la brumisation que si la plante en a vraiment besoin. Les chiffres de l'exemple ne sont qu'un format, adapte-les à la plante.`;
     try {
       setLoadingMsg("🤖 Analyse en cours…");
       const res = await fetch("https://api.anthropic.com/v1/messages", {
@@ -132,7 +137,7 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       if (!jsonMatch) throw new Error("Réponse reçue mais JSON introuvable : " + text.slice(0, 80));
       const plantData = JSON.parse(jsonMatch[0]);
-      const newPlant = { id: Date.now(), ...plantData, photo: preview, ajoutee: now.toISOString(), derniere_action: {} };
+      const newPlant = migrerPlante({ id: Date.now(), ...plantData, photo: preview, ajoutee: now.toISOString(), derniere_action: {} });
       setPendingPlant(newPlant);
       setCorrection("");
     } catch (err) {
@@ -141,22 +146,35 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
     } finally { setLoading(false); }
   };
 
-  const getNextTaskDate = (plant, task) => {
-    const last = plant.derniere_action?.[task.type];
-    const base = last ? new Date(last) : new Date(plant.ajoutee);
-    const next = new Date(base);
-    next.setDate(next.getDate() + task.frequence_jours);
-    return next;
+  const getNextTaskDate = (plant, task) => prochaineDate(plant, task, location?.lat);
+
+  // Tâches d'une plante, la plus urgente en premier (sans les tâches en pause)
+  const tachesTriees = (plant) => (plant.taches || [])
+    .map(task => ({ task, next: getNextTaskDate(plant, task) }))
+    .filter(t => t.next)
+    .map(t => ({ ...t, daysLeft: joursRestants(t.next) }))
+    .sort((a, b) => a.daysLeft - b.daysLeft);
+
+  const updatePlant = (plantId, fn) => {
+    setPlants(prev => {
+      const updated = prev.map(p => p.id !== plantId ? p : fn(p));
+      const updatedPlant = updated.find(p => p.id === plantId);
+      if (updatedPlant) setSelectedPlant(updatedPlant);
+      return updated;
+    });
+  };
+
+  // "Terre encore humide" : on ne coche pas l'arrosage, on revérifie dans 2 jours
+  const postpone = (plantId, taskType, days = 2) => {
+    const d = new Date(); d.setDate(d.getDate() + days);
+    updatePlant(plantId, p => ({ ...p, reporte_au: { ...(p.reporte_au || {}), [taskType]: d.toISOString() } }));
   };
 
   const markDone = (plantId, taskType) => {
     const now = new Date().toISOString();
-    setPlants(prev => {
-      const updated = prev.map(p => p.id !== plantId ? p : { ...p, derniere_action: { ...p.derniere_action, [taskType]: now } });
-      // Sync selectedPlant avec la version à jour
-      const updatedPlant = updated.find(p => p.id === plantId);
-      if (updatedPlant) setSelectedPlant(updatedPlant);
-      return updated;
+    updatePlant(plantId, p => {
+      const reporte_au = { ...(p.reporte_au || {}) }; delete reporte_au[taskType];
+      return { ...p, derniere_action: { ...p.derniere_action, [taskType]: now }, reporte_au };
     });
   };
 
@@ -169,9 +187,8 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
     });
   };
 
-  const urgentTasks = plants.flatMap(plant =>
-    (plant.taches || []).map(task => ({ plant, task, next: getNextTaskDate(plant, task), daysLeft: Math.floor((getNextTaskDate(plant, task) - new Date()) / 86400000) }))
-  ).filter(t => t.daysLeft <= 3).sort((a, b) => a.daysLeft - b.daysLeft);
+  const urgentTasks = plants.flatMap(plant => tachesTriees(plant).map(t => ({ plant, ...t })))
+    .filter(t => t.daysLeft <= 3).sort((a, b) => a.daysLeft - b.daysLeft);
 
   const confirmPlant = () => {
     setPlants(prev => [...prev, pendingPlant]);
@@ -191,8 +208,8 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
     const prompt = `Tu es un expert en botanique et jardinage. L'utilisateur te dit que la plante est : "${correction}".
 Contexte : Localisation ${locationStr}, saison ${seasonInfo}, date ${now.toLocaleDateString("fr-FR")}.
 Génère le planning d'entretien adapté. Réponds UNIQUEMENT en JSON valide (sans backticks) :
-{"nom":"...","nom_latin":"...","emoji":"...","description":"...","luminosite":"...","humidite":"...","difficulte":"...","conseils_saison":"...","taches":[{"type":"arrosage","frequence_jours":7,"description":"...","mois_actifs":[1,2,3,4,5,6,7,8,9,10,11,12]}]}
-Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. Adapte les fréquences à la saison et au climat local.`;
+{"nom":"...","nom_latin":"...","emoji":"...","description":"...","luminosite":"...","humidite":"...","difficulte":"...","conseils_saison":"...","taches":[{"type":"arrosage","frequences":{"printemps":7,"ete":5,"automne":10,"hiver":14},"description":"..."}]}
+Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. "frequences" = nombre de jours entre deux fois pour CHAQUE saison (0 = pas pendant cette saison, ex. pas d'engrais en hiver). Plante d'intérieur en appartement chauffé : arrosages nettement plus espacés en automne et en hiver. N'ajoute la brumisation que si la plante en a vraiment besoin. Les chiffres de l'exemple ne sont qu'un format, adapte-les à la plante.`;
     try {
       const res = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
@@ -208,7 +225,7 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       if (!jsonMatch) throw new Error("Réponse invalide");
       const plantData = JSON.parse(jsonMatch[0]);
-      setPendingPlant({ ...pendingPlant, ...plantData });
+      setPendingPlant(migrerPlante({ ...pendingPlant, ...plantData }));
       setCorrection("");
     } catch (err) {
       setLoadingMsg("❌ " + err.message);
@@ -219,22 +236,58 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
   const getDaysInMonth = (y, m) => new Date(y, m + 1, 0).getDate();
   const getFirstDay = (y, m) => new Date(y, m, 1).getDay();
 
-  const getTasksForDay = (day) => {
-    const date = new Date(calYear, calMonth, day);
-    const tasks = [];
-    plants.forEach(plant => {
-      plant.taches?.forEach(task => {
-        if (!task.mois_actifs?.includes(calMonth + 1)) return;
-        const next = getNextTaskDate(plant, task);
-        if (date.toDateString() === next.toDateString()) tasks.push({ plant, task });
-        else { const diff = Math.floor((date - next) / 86400000); if (diff > 0 && diff % task.frequence_jours === 0) tasks.push({ plant, task }); }
+  // Tâches du mois affiché, par jour
+  const tasksByDay = {};
+  if (view === "calendar") {
+    plants.forEach(plant => (plant.taches || []).forEach(task => {
+      occurrencesDuMois(plant, task, calYear, calMonth, location?.lat).forEach(day => {
+        (tasksByDay[day] = tasksByDay[day] || []).push({ plant, task });
       });
-    });
-    return tasks;
+    }));
+  }
+  const getTasksForDay = (day) => tasksByDay[day] || [];
+
+  // --- Sauvegarde / restauration ---
+  const exportPlants = async () => {
+    const json = JSON.stringify({ app: "mon-jardin", version: 2, exporte_le: new Date().toISOString(), plantes: plants });
+    const name = `mon-jardin-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`;
+    const file = new File([json], name, { type: "application/json" });
+    try {
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: "Sauvegarde Mon Jardin" });
+        setBackupMsg("✅ Sauvegarde envoyée (" + plants.length + " plantes)");
+        return;
+      }
+    } catch (e) { if (e?.name === "AbortError") return; }
+    const url = URL.createObjectURL(file);
+    const a = document.createElement("a"); a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    setBackupMsg("✅ Fichier téléchargé : " + name + " (" + plants.length + " plantes)");
+  };
+
+  const importPlants = (e) => {
+    const file = e.target.files?.[0]; e.target.value = "";
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const data = JSON.parse(reader.result);
+        const liste = Array.isArray(data) ? data : data?.plantes;
+        if (!Array.isArray(liste) || !liste.every(p => p && typeof p === "object" && p.nom)) throw new Error("Ce fichier n'est pas une sauvegarde Mon Jardin");
+        const ids = new Set(plants.map(p => p.id));
+        const nouvelles = liste.filter(p => !ids.has(p.id)).map(migrerPlante);
+        const dejaLa = liste.length - nouvelles.length;
+        if (!window.confirm(`Ajouter ${nouvelles.length} plante(s) ?` + (dejaLa ? `\n(${dejaLa} déjà présente(s), elles ne seront pas modifiées)` : "") + "\nTes plantes actuelles sont conservées.")) return;
+        setPlants(prev => [...prev, ...nouvelles]);
+        setBackupMsg(`✅ ${nouvelles.length} plante(s) ajoutée(s)` + (dejaLa ? `, ${dejaLa} déjà présente(s)` : ""));
+      } catch (err) { setBackupMsg("❌ " + err.message); }
+    };
+    reader.readAsText(file);
   };
 
   // API Key modal
-  const KeyModal = () => (
+  const renderKeyModal = () => (
     <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 200, padding: 20 }}>
       <div style={{ background: "white", borderRadius: 20, padding: 24, width: "100%", maxWidth: 380 }}>
         <div style={{ fontFamily: "'Georgia', serif", fontSize: 20, fontWeight: 700, color: "#1a3a2a", marginBottom: 8 }}>🔑 Clé API Anthropic</div>
@@ -269,11 +322,16 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
           <div>
             <div style={{ fontFamily: "'Georgia', serif", fontSize: 28, color: "#e8f5e9", fontWeight: 700 }}>🌿 Mon Jardin</div>
-            <div style={{ color: "#a7d7b0", fontSize: 13, marginTop: 4 }}>{plants.length} plante{plants.length !== 1 ? "s" : ""} • {getSeason(new Date().getMonth(), location?.lat)}</div>
+            <div style={{ color: "#a7d7b0", fontSize: 13, marginTop: 4 }}>{plants.length} plante{plants.length !== 1 ? "s" : ""} • {SAISON_ICON[saisonActuelle]} {SAISON_LABEL[saisonActuelle]} : planning d'entretien de saison</div>
           </div>
-          <button onClick={() => setShowKeyInput(true)} style={{ background: "rgba(255,255,255,0.15)", border: "none", color: "white", borderRadius: 8, padding: "6px 10px", fontSize: 11, cursor: "pointer" }}>
-            🔑 API
-          </button>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button onClick={() => { setBackupMsg(""); setView("backup"); }} style={{ background: "rgba(255,255,255,0.15)", border: "none", color: "white", borderRadius: 8, padding: "6px 10px", fontSize: 11, cursor: "pointer" }}>
+              💾 Sauvegarde
+            </button>
+            <button onClick={() => setShowKeyInput(true)} style={{ background: "rgba(255,255,255,0.15)", border: "none", color: "white", borderRadius: 8, padding: "6px 10px", fontSize: 11, cursor: "pointer" }}>
+              🔑 API
+            </button>
+          </div>
         </div>
       </div>
       {urgentTasks.length > 0 && (
@@ -302,9 +360,10 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
         ) : (
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
             {plants.map(plant => {
-              const task0 = plant.taches?.[0];
-              const next = task0 ? getNextTaskDate(plant, task0) : null;
-              const daysLeft = next ? Math.floor((next - new Date()) / 86400000) : null;
+              const first = tachesTriees(plant)[0];
+              const task0 = first?.task;
+              const next = first?.next || null;
+              const daysLeft = first ? first.daysLeft : null;
               const isUrgent = daysLeft !== null && daysLeft <= 1;
               return (
                 <div key={plant.id} onClick={() => { setSelectedPlant(plant); setView("plant"); }}
@@ -414,8 +473,10 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
           <div style={{ fontFamily: "'Georgia', serif", fontSize: 16, fontWeight: 700, color: "#1a3a2a", marginBottom: 12 }}>Planning d'entretien</div>
           {(p.taches || []).map((task, i) => {
             const next = getNextTaskDate(p, task);
-            const daysLeft = Math.floor((next - new Date()) / 86400000);
-            const isUrgent = daysLeft <= 1;
+            const freq = frequencePour(task, saisonActuelle);
+            const enPause = freq === 0;
+            const daysLeft = next ? joursRestants(next) : null;
+            const isUrgent = !enPause && daysLeft !== null && daysLeft <= 1;
             return (
               <div key={i} style={{ background: "white", borderRadius: 14, padding: "14px 16px", marginBottom: 10, border: `1px solid ${isUrgent ? "#fca5a5" : "#e5f0e8"}` }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -423,25 +484,62 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
                   <div style={{ flex: 1 }}>
                     <div style={{ fontWeight: 700, fontSize: 14, color: "#1a3a2a", textTransform: "capitalize" }}>{task.type}</div>
                     <div style={{ fontSize: 12, color: "#6b7280" }}>{task.description}</div>
+                    {task.type === "arrosage" && <div style={{ fontSize: 11, color: "#0369a1", marginTop: 4 }}>👆 Avant d'arroser : terre sèche à 3-4 cm ?</div>}
                   </div>
                   <div style={{ textAlign: "right" }}>
-                    <div style={{ fontSize: 11, color: isUrgent ? "#dc2626" : "#52a26e", fontWeight: 700 }}>{daysLeft < 0 ? `${-daysLeft}j retard` : daysLeft === 0 ? "Aujourd'hui" : `J-${daysLeft}`}</div>
-                    <div style={{ fontSize: 10, color: "#9ca3af" }}>tous les {task.frequence_jours}j</div>
+                    <div style={{ fontSize: 11, color: isUrgent ? "#dc2626" : "#52a26e", fontWeight: 700 }}>{enPause ? (next ? `Reprise le ${next.toLocaleDateString("fr-FR", { day: "numeric", month: "short" })}` : "En pause") : daysLeft < 0 ? `${-daysLeft}j retard` : daysLeft === 0 ? "Aujourd'hui" : `J-${daysLeft}`}</div>
+                    <div style={{ fontSize: 10, color: "#9ca3af" }}>{enPause ? `pas en ${SAISON_LABEL[saisonActuelle].toLowerCase()}` : `tous les ${freq}j (${SAISON_LABEL[saisonActuelle].toLowerCase()})`}</div>
                   </div>
                 </div>
+                {task.frequences && (
+                  <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
+                    {SAISONS.map(s => (
+                      <span key={s} style={{ fontSize: 10, padding: "2px 8px", borderRadius: 10, background: s === saisonActuelle ? "#dcfce7" : "#f3f4f6", color: s === saisonActuelle ? "#166534" : "#6b7280", fontWeight: s === saisonActuelle ? 700 : 400 }}>
+                        {SAISON_ICON[s]} {task.frequences[s] ? `${task.frequences[s]}j` : "—"}
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
                   <button onClick={() => markDone(p.id, task.type)} style={{ flex: 1, background: isUrgent ? TASK_COLORS[task.type] : "#f0faf3", color: isUrgent ? "white" : "#16a34a", border: isUrgent ? "none" : "1px solid #bbf7d0", borderRadius: 10, padding: "10px", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>✓ Fait</button>
+                  {task.type === "arrosage" && !enPause && daysLeft !== null && daysLeft <= 1 && (
+                    <button onClick={() => postpone(p.id, task.type)} title="Terre encore humide : revérifier dans 2 jours" style={{ background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe", borderRadius: 10, padding: "10px 12px", fontSize: 12, cursor: "pointer", fontWeight: 600 }}>Encore humide (+2j)</button>
+                  )}
                   <button onClick={() => { if(window.confirm("Supprimer la tâche " + task.type + " ?")) deleteTask(p.id, task.type); }} style={{ background: "#fef2f2", color: "#dc2626", border: "1px solid #fca5a5", borderRadius: 10, padding: "10px 14px", fontSize: 13, cursor: "pointer" }}>🗑️</button>
                 </div>
               </div>
             );
           })}
           <button onClick={() => setEditingPlant({ ...p })} style={{ width: "100%", marginTop: 12, background: "#f0fdf4", color: "#16a34a", border: "1px solid #bbf7d0", borderRadius: 12, padding: "12px", fontSize: 13, cursor: "pointer", fontWeight: 600 }}>✏️ Modifier les infos</button>
-          <button onClick={() => { setPlants(prev => prev.filter(pl => pl.id !== p.id)); setView("home"); }} style={{ width: "100%", marginTop: 10, background: "transparent", color: "#dc2626", border: "1px solid #fca5a5", borderRadius: 12, padding: "12px", fontSize: 13, cursor: "pointer" }}>🗑️ Supprimer cette plante</button>
+          <button onClick={() => { if (!window.confirm(`Supprimer définitivement « ${p.nom} » ?`)) return; setPlants(prev => prev.filter(pl => pl.id !== p.id)); setView("home"); }} style={{ width: "100%", marginTop: 10, background: "transparent", color: "#dc2626", border: "1px solid #fca5a5", borderRadius: 12, padding: "12px", fontSize: 13, cursor: "pointer" }}>🗑️ Supprimer cette plante</button>
         </div>
       </div>
     );
   };
+
+  const renderBackup = () => (
+    <div style={{ paddingBottom: 100 }}>
+      <div style={S.header}>
+        <button onClick={() => setView("home")} style={S.backBtn}>← Retour</button>
+        <div style={S.title}>💾 Sauvegarde</div>
+        <div style={{ color: "#a7d7b0", fontSize: 13, marginTop: 4 }}>Tes plantes sont stockées dans ce navigateur, sur ce téléphone.</div>
+      </div>
+      <div style={{ padding: "20px 16px" }}>
+        <div style={{ background: "white", borderRadius: 14, padding: 16, border: "1px solid #e5f0e8", marginBottom: 14 }}>
+          <div style={{ fontWeight: 700, fontSize: 14, color: "#1a3a2a", marginBottom: 6 }}>Exporter mes {plants.length} plante{plants.length !== 1 ? "s" : ""}</div>
+          <div style={{ fontSize: 12, color: "#6b7280", marginBottom: 12, lineHeight: 1.5 }}>Crée un fichier avec toutes tes plantes (photos, planning, dernières actions). Garde-le dans Drive, tes mails ou tes fichiers.</div>
+          <button onClick={exportPlants} disabled={plants.length === 0} style={{ width: "100%", background: "linear-gradient(135deg, #16a34a, #15803d)", color: "white", border: "none", borderRadius: 12, padding: 14, fontSize: 14, fontWeight: 700, cursor: "pointer", opacity: plants.length ? 1 : 0.5 }}>⬇️ Exporter</button>
+        </div>
+        <div style={{ background: "white", borderRadius: 14, padding: 16, border: "1px solid #e5f0e8" }}>
+          <div style={{ fontWeight: 700, fontSize: 14, color: "#1a3a2a", marginBottom: 6 }}>Importer une sauvegarde</div>
+          <div style={{ fontSize: 12, color: "#6b7280", marginBottom: 12, lineHeight: 1.5 }}>Ajoute les plantes d'un fichier de sauvegarde. Rien n'est effacé : les plantes déjà présentes sont gardées telles quelles.</div>
+          <button onClick={() => importRef.current?.click()} style={{ width: "100%", background: "#f0fdf4", color: "#16a34a", border: "1px solid #bbf7d0", borderRadius: 12, padding: 14, fontSize: 14, fontWeight: 700, cursor: "pointer" }}>⬆️ Importer un fichier</button>
+          <input ref={importRef} type="file" accept="application/json,.json" onChange={importPlants} style={{ display: "none" }} />
+        </div>
+        {backupMsg && <div style={{ marginTop: 14, background: "#f0faf3", border: "1px solid #6fba85", borderRadius: 12, padding: "12px 16px", color: "#1a3a2a", fontSize: 13, textAlign: "center" }}>{backupMsg}</div>}
+      </div>
+    </div>
+  );
 
   const renderCalendar = () => {
     const daysInMonth = getDaysInMonth(calYear, calMonth);
@@ -452,23 +550,23 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
         <div style={S.header}>
           <div style={S.title}>📅 Calendrier</div>
           <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 12 }}>
-            <button onClick={() => { const d = new Date(calYear, calMonth - 1); setCalMonth(d.getMonth()); setCalYear(d.getFullYear()); }} style={{ background: "rgba(255,255,255,0.15)", border: "none", color: "white", borderRadius: 8, padding: "6px 12px", cursor: "pointer", fontSize: 16 }}>‹</button>
+            <button onClick={() => { const d = new Date(calYear, calMonth - 1); setCalMonth(d.getMonth()); setCalYear(d.getFullYear()); setSelectedDay(null); }} style={{ background: "rgba(255,255,255,0.15)", border: "none", color: "white", borderRadius: 8, padding: "6px 12px", cursor: "pointer", fontSize: 16 }}>‹</button>
             <div style={{ flex: 1, textAlign: "center", color: "white", fontWeight: 700, fontSize: 16 }}>{MONTHS_FR[calMonth]} {calYear}</div>
-            <button onClick={() => { const d = new Date(calYear, calMonth + 1); setCalMonth(d.getMonth()); setCalYear(d.getFullYear()); }} style={{ background: "rgba(255,255,255,0.15)", border: "none", color: "white", borderRadius: 8, padding: "6px 12px", cursor: "pointer", fontSize: 16 }}>›</button>
+            <button onClick={() => { const d = new Date(calYear, calMonth + 1); setCalMonth(d.getMonth()); setCalYear(d.getFullYear()); setSelectedDay(null); }} style={{ background: "rgba(255,255,255,0.15)", border: "none", color: "white", borderRadius: 8, padding: "6px 12px", cursor: "pointer", fontSize: 16 }}>›</button>
           </div>
         </div>
         <div style={{ padding: "16px" }}>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 4, marginBottom: 4 }}>
-            {DAYS_FR.map(d => <div key={d} style={{ textAlign: "center", fontSize: 11, fontWeight: 700, color: "#86a892", padding: "4px 0" }}>{d}</div>)}
+            {["Lun","Mar","Mer","Jeu","Ven","Sam","Dim"].map(d => <div key={d} style={{ textAlign: "center", fontSize: 11, fontWeight: 700, color: "#86a892", padding: "4px 0" }}>{d}</div>)}
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 4 }}>
-            {Array(firstDay).fill(null).map((_, i) => <div key={`e${i}`} />)}
+            {Array((firstDay + 6) % 7).fill(null).map((_, i) => <div key={`e${i}`} />)}
             {Array(daysInMonth).fill(null).map((_, i) => {
               const day = i + 1;
               const dayTasks = getTasksForDay(day);
               const isToday = today.getDate() === day && today.getMonth() === calMonth && today.getFullYear() === calYear;
               return (
-                <div key={day} style={{ background: isToday ? "#dcfce7" : "white", border: isToday ? "2px solid #16a34a" : "1px solid #e5f0e8", borderRadius: 10, padding: "6px 4px", minHeight: 52 }}>
+                <div key={day} onClick={() => setSelectedDay(selectedDay === day ? null : day)} style={{ cursor: "pointer", background: isToday ? "#dcfce7" : "white", border: selectedDay === day ? "2px solid #1a3a2a" : isToday ? "2px solid #16a34a" : "1px solid #e5f0e8", borderRadius: 10, padding: "6px 4px", minHeight: 52 }}>
                   <div style={{ fontSize: 12, fontWeight: isToday ? 800 : 600, color: isToday ? "#16a34a" : "#374151", textAlign: "center" }}>{day}</div>
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 2, justifyContent: "center", marginTop: 2 }}>
                     {dayTasks.slice(0, 3).map((t, idx) => <div key={idx} title={`${t.plant.nom} — ${t.task.type}`} style={{ width: 14, height: 14, borderRadius: 4, background: TASK_COLORS[t.task.type] || "#ccc", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 8 }}>{TASK_ICONS[t.task.type]}</div>)}
@@ -478,6 +576,15 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
               );
             })}
           </div>
+          {selectedDay && (
+            <div style={{ marginTop: 16, background: "white", borderRadius: 14, padding: "14px 16px", border: "1px solid #e5f0e8" }}>
+              <div style={{ fontFamily: "'Georgia', serif", fontSize: 13, fontWeight: 700, color: "#1a3a2a", marginBottom: 8 }}>{new Date(calYear, calMonth, selectedDay).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })}</div>
+              {getTasksForDay(selectedDay).length === 0 ? <div style={{ fontSize: 13, color: "#86a892" }}>Rien de prévu 🌿</div> :
+                getTasksForDay(selectedDay).map((t, i) => (
+                  <div key={i} onClick={() => { setSelectedPlant(t.plant); setView("plant"); }} style={{ fontSize: 13, color: "#374151", padding: "4px 0", cursor: "pointer" }}>{TASK_ICONS[t.task.type]} {t.plant.nom} — {t.task.type}</div>
+                ))}
+            </div>
+          )}
           <div style={{ marginTop: 20, background: "white", borderRadius: 14, padding: "14px 16px", border: "1px solid #e5f0e8" }}>
             <div style={{ fontFamily: "'Georgia', serif", fontSize: 13, fontWeight: 700, color: "#1a3a2a", marginBottom: 10 }}>Légende</div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
@@ -495,12 +602,14 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
   };
 
   const saveEdit = () => {
-    setPlants(prev => prev.map(p => p.id === editingPlant.id ? { ...editingPlant } : p));
-    setSelectedPlant({ ...editingPlant });
+    // Champs vides → 0 ; on garde tout le reste tel quel
+    const cleaned = { ...editingPlant, taches: (editingPlant.taches || []).map(t => t.frequences ? { ...t, frequences: Object.fromEntries(SAISONS.map(s => [s, Number(t.frequences[s]) || 0])) } : t) };
+    setPlants(prev => prev.map(p => p.id === cleaned.id ? cleaned : p));
+    setSelectedPlant(cleaned);
     setEditingPlant(null);
   };
 
-  const EditModal = () => {
+  const renderEditModal = () => {
     if (!editingPlant) return null;
     const field = (label, key, multiline) => (
       <div style={{ marginBottom: 14 }}>
@@ -531,11 +640,28 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
           {field("Description", "description", true)}
           {field("Luminosité", "luminosite")}
           {field("Humidité", "humidite")}
+          {field("Difficulté", "difficulte")}
           {field("Conseil de saison", "conseils_saison", true)}
           {editingPlant.taches?.length > 0 && (
             <div>
-              <div style={{ fontSize: 12, fontWeight: 700, color: "#52a26e", marginBottom: 8 }}>Fréquences (jours)</div>
-              {editingPlant.taches.map(task => taskField(task, "frequence_jours", task.type, "number"))}
+              <div style={{ fontSize: 12, fontWeight: 700, color: "#52a26e", marginBottom: 4 }}>Fréquences par saison (en jours)</div>
+              <div style={{ fontSize: 11, color: "#9ca3af", marginBottom: 8 }}>0 = pas de cette tâche pendant la saison</div>
+              {editingPlant.taches.map((task, ti) => (
+                <div key={ti} style={{ marginBottom: 10 }}>
+                  <div style={{ fontSize: 12, color: "#374151", fontWeight: 600, marginBottom: 4 }}>{TASK_ICONS[task.type]} {task.type}</div>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
+                    {SAISONS.map(s => (
+                      <label key={s} style={{ fontSize: 10, color: "#6b7280", textAlign: "center" }}>
+                        {SAISON_ICON[s]} {SAISON_LABEL[s]}
+                        <input type="number" min="0" inputMode="numeric" value={task.frequences?.[s] ?? ""} onChange={e => {
+                          const v = e.target.value === "" ? "" : Math.max(0, parseInt(e.target.value) || 0);
+                          setEditingPlant(prev => ({ ...prev, taches: prev.taches.map((t, i) => i !== ti ? t : { ...t, frequences: { ...(t.frequences || {}), [s]: v } }) }));
+                        }} style={{ width: "100%", border: "1px solid #d1fae5", borderRadius: 8, padding: "6px 4px", fontSize: 13, outline: "none", textAlign: "center", marginTop: 2 }} />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              ))}
             </div>
           )}
           <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
@@ -549,12 +675,14 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
 
   return (
     <div style={{ fontFamily: "'Helvetica Neue', sans-serif", maxWidth: 430, margin: "0 auto", background: "#f8faf8", minHeight: "100vh" }}>
-      {showKeyInput && <KeyModal />}
-      {editingPlant && <EditModal />}
+      {showKeyInput && renderKeyModal()}
+      {editingPlant && renderEditModal()}
+      {saveError && <div style={{ position: "sticky", top: 0, zIndex: 150, background: "#fef2f2", color: "#991b1b", borderBottom: "1px solid #fca5a5", padding: "10px 14px", fontSize: 13, fontWeight: 600 }}>{saveError}</div>}
       {view === "home" && renderHome()}
       {view === "add" && renderAdd()}
       {view === "plant" && renderPlant()}
       {view === "calendar" && renderCalendar()}
+      {view === "backup" && renderBackup()}
       {view !== "add" && (
         <div style={{ position: "fixed", bottom: 0, left: "50%", transform: "translateX(-50%)", width: "100%", maxWidth: 430, background: "white", borderTop: "1px solid #e5f0e8", display: "flex", padding: "8px 0 16px", boxShadow: "0 -4px 20px rgba(0,0,0,0.06)", zIndex: 100 }}>
           {[{ id: "home", icon: "🌿", label: "Plantes" }, { id: "calendar", icon: "📅", label: "Calendrier" }].map(tab => (
