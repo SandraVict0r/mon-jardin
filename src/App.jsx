@@ -201,8 +201,11 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
     });
   };
 
-  const urgentTasks = plants.flatMap(plant => tachesTriees(plant).map(t => ({ plant, ...t })))
-    .filter(t => t.daysLeft <= 3).sort((a, b) => a.daysLeft - b.daysLeft);
+  const allTasks = plants.flatMap(plant => tachesTriees(plant).map(t => ({ plant, ...t })))
+    .sort((a, b) => a.daysLeft - b.daysLeft);
+  const urgentTasks = allTasks.filter(t => t.daysLeft <= 3);
+  const aFaire = allTasks.filter(t => t.daysLeft <= 0);
+  const libelleJours = (d) => d < 0 ? `En retard de ${-d} j` : d === 0 ? "Aujourd'hui" : d === 1 ? "Demain" : `Dans ${d} j`;
 
   const confirmPlant = () => {
     setPlants(prev => [...prev, pendingPlant]);
@@ -315,7 +318,7 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
   const renderKeyModal = () => (
     <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 200, padding: 20 }}>
       <div style={{ background: "white", borderRadius: 20, padding: 24, width: "100%", maxWidth: 380 }}>
-        <div style={{ fontFamily: "'Georgia', serif", fontSize: 20, fontWeight: 700, color: "#1a3a2a", marginBottom: 8 }}>🔑 Clé API Anthropic</div>
+        <div style={{ fontSize: 20, fontWeight: 700, color: "#1a3a2a", marginBottom: 8 }}>🔑 Clé API Anthropic</div>
         <p style={{ fontSize: 13, color: "#6b7280", marginBottom: 16, lineHeight: 1.6 }}>
           Pour utiliser l'IA, tu as besoin d'une clé API Anthropic.<br/>
           Obtiens-en une gratuitement sur <a href="https://console.anthropic.com" target="_blank" style={{ color: "#16a34a" }}>console.anthropic.com</a>
@@ -336,46 +339,106 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
   );
 
   const S = { // shared styles
-    header: { background: "linear-gradient(135deg, #1a3a2a 0%, #2d5a3d 100%)", padding: "40px 24px 24px" },
-    backBtn: { background: "rgba(255,255,255,0.15)", border: "none", color: "white", borderRadius: 8, padding: "6px 12px", fontSize: 13, cursor: "pointer", marginBottom: 16 },
-    title: { fontFamily: "'Georgia', serif", fontSize: 24, color: "#e8f5e9", fontWeight: 700 },
+    header: { background: "linear-gradient(160deg, #2f6b4f 0%, #3f8a63 100%)", padding: "44px 22px 26px", borderRadius: "0 0 28px 28px", boxShadow: "0 6px 24px rgba(47,107,79,0.25)" },
+    backBtn: { background: "rgba(255,255,255,0.18)", border: "none", color: "white", borderRadius: 999, padding: "7px 14px", fontSize: 13, cursor: "pointer", marginBottom: 16, fontWeight: 600 },
+    title: { fontSize: 26, color: "white", fontWeight: 800, letterSpacing: -0.3 },
+    chip: { background: "rgba(255,255,255,0.18)", border: "none", color: "white", borderRadius: 999, padding: "7px 12px", fontSize: 12, cursor: "pointer", fontWeight: 600 },
+    card: { background: "white", borderRadius: 20, boxShadow: "0 2px 14px rgba(31,61,45,0.07)" },
+    section: { fontSize: 17, fontWeight: 800, color: "#1f3d2d", letterSpacing: -0.2 },
+  };
+
+  // Une ligne de tâche (utilisée sur l'accueil et dans « À faire »)
+  const renderTaskRow = ({ plant, task, daysLeft }, i) => {
+    const retard = daysLeft < 0, auj = daysLeft === 0;
+    return (
+      <div key={plant.id + task.type + i} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 0", borderTop: i ? "1px solid #eef3ee" : "none" }}>
+        <div onClick={() => { setSelectedPlant(plant); setView("plant"); }} style={{ position: "relative", cursor: "pointer", flexShrink: 0 }}>
+          <img src={plant.photo} style={{ width: 48, height: 48, borderRadius: 14, objectFit: "cover", background: "#e7f0e9" }} />
+          <span style={{ position: "absolute", right: -4, bottom: -4, width: 24, height: 24, borderRadius: 999, background: "white", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, boxShadow: "0 1px 4px rgba(0,0,0,0.15)" }}>{TASK_ICONS[task.type]}</span>
+        </div>
+        <div onClick={() => { setSelectedPlant(plant); setView("plant"); }} style={{ flex: 1, minWidth: 0, cursor: "pointer" }}>
+          <div style={{ fontSize: 15, fontWeight: 700, color: "#1f3d2d", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{plant.nom}</div>
+          <div style={{ fontSize: 13, color: "#5b7265", textTransform: "capitalize" }}>{task.type}</div>
+          <div style={{ fontSize: 12, fontWeight: 700, marginTop: 2, color: retard ? "#c2410c" : auj ? "#15803d" : "#7c8f84" }}>{libelleJours(daysLeft)}</div>
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "stretch" }}>
+          <button onClick={() => markDone(plant.id, task.type)} style={{ background: "#2f6b4f", color: "white", border: "none", borderRadius: 12, padding: "9px 14px", fontSize: 13, cursor: "pointer", fontWeight: 700 }}>✓ Fait</button>
+          {task.type === "arrosage" && daysLeft <= 1 && (
+            <button onClick={() => postpone(plant.id, task.type)} style={{ background: "#eef5ff", color: "#1d4ed8", border: "none", borderRadius: 12, padding: "6px 10px", fontSize: 11, cursor: "pointer", fontWeight: 600 }}>Encore humide</button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderTasks = () => {
+    const groupes = [
+      { titre: "En retard", items: allTasks.filter(t => t.daysLeft < 0), couleur: "#c2410c" },
+      { titre: "Aujourd'hui", items: allTasks.filter(t => t.daysLeft === 0), couleur: "#15803d" },
+      { titre: "Cette semaine", items: allTasks.filter(t => t.daysLeft > 0 && t.daysLeft <= 7), couleur: "#1f3d2d" },
+    ];
+    return (
+      <div style={{ paddingBottom: 110 }}>
+        <div style={S.header}>
+          <div style={S.title}>✅ À faire</div>
+          <div style={{ color: "#d6eadb", fontSize: 13, marginTop: 6 }}>{SAISON_ICON[saisonActuelle]} Rythme de {SAISON_LABEL[saisonActuelle].toLowerCase()} • {aFaire.length} tâche{aFaire.length !== 1 ? "s" : ""} pour aujourd'hui</div>
+        </div>
+        <div style={{ padding: "18px 16px 0" }}>
+          {groupes.every(g => g.items.length === 0) && (
+            <div style={{ ...S.card, padding: 28, textAlign: "center", color: "#5b7265" }}>
+              <div style={{ fontSize: 40, marginBottom: 8 }}>🌿</div>
+              <div style={{ fontWeight: 700, color: "#1f3d2d" }}>Rien à faire cette semaine</div>
+            </div>
+          )}
+          {groupes.filter(g => g.items.length).map(g => (
+            <div key={g.titre} style={{ marginBottom: 16 }}>
+              <div style={{ ...S.section, fontSize: 14, color: g.couleur, margin: "0 4px 8px" }}>{g.titre} · {g.items.length}</div>
+              <div style={{ ...S.card, padding: "4px 14px" }}>{g.items.map(renderTaskRow)}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
   };
 
   const renderHome = () => (
-    <div style={{ paddingBottom: 100 }}>
+    <div style={{ paddingBottom: 110 }}>
       <div style={S.header}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-          <div>
-            <div style={{ fontFamily: "'Georgia', serif", fontSize: 28, color: "#e8f5e9", fontWeight: 700 }}>🌿 Mon Jardin</div>
-            <div style={{ color: "#a7d7b0", fontSize: 13, marginTop: 4 }}>{plants.length} plante{plants.length !== 1 ? "s" : ""} • {SAISON_ICON[saisonActuelle]} {SAISON_LABEL[saisonActuelle]} : planning d'entretien de saison</div>
-          </div>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div style={{ fontSize: 28, color: "white", fontWeight: 800, letterSpacing: -0.5 }}>🌿 Mon Jardin</div>
           <div style={{ display: "flex", gap: 6 }}>
-            <button onClick={() => { setBackupMsg(""); setView("backup"); }} style={{ background: "rgba(255,255,255,0.15)", border: "none", color: "white", borderRadius: 8, padding: "6px 10px", fontSize: 11, cursor: "pointer" }}>
-              💾 Sauvegarde
-            </button>
-            <button onClick={() => setShowKeyInput(true)} style={{ background: "rgba(255,255,255,0.15)", border: "none", color: "white", borderRadius: 8, padding: "6px 10px", fontSize: 11, cursor: "pointer" }}>
-              🔑 API
-            </button>
+            <button onClick={() => { setBackupMsg(""); setView("backup"); }} style={S.chip} title="Sauvegarde">💾</button>
+            <button onClick={() => setShowKeyInput(true)} style={S.chip} title="Clé API">🔑</button>
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 8, marginTop: 16 }}>
+          <div style={{ flex: 1, background: "rgba(255,255,255,0.15)", borderRadius: 16, padding: "10px 12px" }}>
+            <div style={{ color: "white", fontSize: 22, fontWeight: 800 }}>{plants.length}</div>
+            <div style={{ color: "#d6eadb", fontSize: 12 }}>plante{plants.length !== 1 ? "s" : ""}</div>
+          </div>
+          <div onClick={() => setView("taches")} style={{ flex: 1, background: "rgba(255,255,255,0.15)", borderRadius: 16, padding: "10px 12px", cursor: "pointer" }}>
+            <div style={{ color: "white", fontSize: 22, fontWeight: 800 }}>{aFaire.length}</div>
+            <div style={{ color: "#d6eadb", fontSize: 12 }}>à faire aujourd'hui</div>
+          </div>
+          <div style={{ flex: 1, background: "rgba(255,255,255,0.15)", borderRadius: 16, padding: "10px 12px" }}>
+            <div style={{ color: "white", fontSize: 22 }}>{SAISON_ICON[saisonActuelle]}</div>
+            <div style={{ color: "#d6eadb", fontSize: 12 }}>{SAISON_LABEL[saisonActuelle]}</div>
           </div>
         </div>
       </div>
       {urgentTasks.length > 0 && (
-        <div style={{ margin: "20px 16px 0", background: "#fff8f0", border: "1px solid #fed7aa", borderRadius: 14, padding: "14px 16px" }}>
-          <div style={{ fontFamily: "'Georgia', serif", fontSize: 13, fontWeight: 700, color: "#92400e", marginBottom: 10 }}>⏰ À faire bientôt</div>
-          {urgentTasks.slice(0, 4).map(({ plant, task, daysLeft }, i) => (
-            <div key={i} style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
-              <img src={plant.photo} style={{ width: 36, height: 36, borderRadius: 8, objectFit: "cover" }} />
-              <div style={{ flex: 1 }}>
-                <div style={{ fontSize: 13, fontWeight: 600, color: "#451a03" }}>{TASK_ICONS[task.type]} {plant.nom} — {task.type}</div>
-                <div style={{ fontSize: 11, color: "#78350f" }}>{daysLeft < 0 ? `En retard de ${-daysLeft}j` : daysLeft === 0 ? "Aujourd'hui !" : `Dans ${daysLeft}j`}</div>
-              </div>
-              <button onClick={() => markDone(plant.id, task.type)} style={{ background: "#16a34a", color: "white", border: "none", borderRadius: 8, padding: "5px 10px", fontSize: 11, cursor: "pointer", fontWeight: 600 }}>✓ Fait</button>
-            </div>
-          ))}
+        <div style={{ margin: "18px 16px 0" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", margin: "0 4px 8px" }}>
+            <div style={S.section}>Bientôt</div>
+            <button onClick={() => setView("taches")} style={{ background: "none", border: "none", color: "#2f6b4f", fontWeight: 700, fontSize: 13, cursor: "pointer" }}>Tout voir ({allTasks.filter(t => t.daysLeft <= 7).length}) →</button>
+          </div>
+          <div style={{ ...S.card, padding: "4px 14px" }}>
+            {urgentTasks.slice(0, 3).map(renderTaskRow)}
+          </div>
         </div>
       )}
-      <div style={{ padding: "20px 16px 0" }}>
-        <div style={{ fontFamily: "'Georgia', serif", fontSize: 16, fontWeight: 700, color: "#1a3a2a", marginBottom: 14 }}>Mes plantes</div>
+      <div style={{ padding: "22px 16px 0" }}>
+        <div style={{ ...S.section, margin: "0 4px 10px" }}>Mes plantes</div>
         {plants.length === 0 ? (
           <div style={{ textAlign: "center", padding: "40px 20px", color: "#86a892" }}>
             <div style={{ fontSize: 48, marginBottom: 12 }}>🌱</div>
@@ -392,8 +455,8 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
               const isUrgent = daysLeft !== null && daysLeft <= 1;
               return (
                 <div key={plant.id} onClick={() => { setSelectedPlant(plant); setView("plant"); }}
-                  style={{ background: "white", borderRadius: 16, overflow: "hidden", boxShadow: "0 2px 12px rgba(0,0,0,0.08)", cursor: "pointer", border: `2px solid ${isUrgent ? "#fb923c" : "transparent"}` }}>
-                  <img src={plant.photo} style={{ width: "100%", height: 110, objectFit: "cover" }} />
+                  style={{ ...S.card, overflow: "hidden", cursor: "pointer", outline: isUrgent ? "2px solid #f59e0b" : "none" }}>
+                  <img src={plant.photo} style={{ width: "100%", height: 130, objectFit: "cover", background: "#e7f0e9", display: "block" }} />
                   <div style={{ padding: "10px 10px 12px" }}>
                     <div style={{ fontSize: 18 }}>{plant.emoji}</div>
                     <div style={{ fontWeight: 700, fontSize: 13, color: "#1a3a2a", marginTop: 2 }}>{plant.nom}</div>
@@ -430,7 +493,7 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
         {loadingMsg && <div style={{ background: "#f0faf3", border: "1px solid #6fba85", borderRadius: 12, padding: "12px 16px", marginBottom: 16, color: "#1a3a2a", fontSize: 14, textAlign: "center" }}>{loadingMsg}</div>}
         {preview && !loading && (
           <div>
-            <button onClick={analyzeAndAdd} style={{ width: "100%", background: "linear-gradient(135deg, #16a34a, #15803d)", color: "white", border: "none", borderRadius: 16, padding: "18px", fontSize: 16, fontWeight: 700, cursor: "pointer", fontFamily: "'Georgia', serif", boxShadow: "0 4px 20px rgba(22,163,74,0.35)" }}>
+            <button onClick={analyzeAndAdd} style={{ width: "100%", background: "linear-gradient(135deg, #16a34a, #15803d)", color: "white", border: "none", borderRadius: 16, padding: "18px", fontSize: 16, fontWeight: 700, cursor: "pointer", boxShadow: "0 4px 20px rgba(22,163,74,0.35)" }}>
               🤖 Identifier & Créer le planning
             </button>
             <button onClick={() => { setPreview(null); setImageData(null); }} style={{ width: "100%", background: "transparent", color: "#86a892", border: "none", padding: "12px", fontSize: 14, cursor: "pointer", marginTop: 8 }}>Choisir une autre photo</button>
@@ -443,7 +506,7 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
           <div style={{ background: "white", borderRadius: 20, padding: 20, border: "1px solid #d1fae5" }}>
             <div style={{ textAlign: "center", marginBottom: 16 }}>
               <div style={{ fontSize: 40 }}>{pendingPlant.emoji}</div>
-              <div style={{ fontFamily: "'Georgia', serif", fontSize: 20, fontWeight: 700, color: "#1a3a2a" }}>{pendingPlant.nom}</div>
+              <div style={{ fontSize: 20, fontWeight: 700, color: "#1a3a2a" }}>{pendingPlant.nom}</div>
               <div style={{ fontSize: 12, color: "#86a892", fontStyle: "italic" }}>{pendingPlant.nom_latin}</div>
               <div style={{ fontSize: 13, color: "#6b7280", marginTop: 8, lineHeight: 1.5 }}>{pendingPlant.description}</div>
             </div>
@@ -483,7 +546,7 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
           <button onClick={() => setView("home")} style={{ position: "absolute", top: 16, left: 16, background: "rgba(0,0,0,0.4)", border: "none", color: "white", borderRadius: 8, padding: "8px 14px", fontSize: 13, cursor: "pointer" }}>← Retour</button>
           <div style={{ position: "absolute", bottom: 20, left: 20 }}>
             <div style={{ fontSize: 28 }}>{p.emoji}</div>
-            <div style={{ fontFamily: "'Georgia', serif", fontSize: 24, color: "white", fontWeight: 700 }}>{p.nom}</div>
+            <div style={{ fontSize: 24, color: "white", fontWeight: 700 }}>{p.nom}</div>
             <div style={{ color: "rgba(255,255,255,0.7)", fontSize: 13, fontStyle: "italic" }}>{p.nom_latin}</div>
           </div>
         </div>
@@ -495,7 +558,7 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
           </div>
           <p style={{ fontSize: 14, color: "#374151", lineHeight: 1.6, marginBottom: 16 }}>{p.description}</p>
           {p.conseils_saison && <div style={{ background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: 12, padding: "12px 14px", marginBottom: 20, fontSize: 13, color: "#15803d" }}>🌿 <strong>Conseil de saison :</strong> {p.conseils_saison}</div>}
-          <div style={{ fontFamily: "'Georgia', serif", fontSize: 16, fontWeight: 700, color: "#1a3a2a", marginBottom: 12 }}>Planning d'entretien</div>
+          <div style={{ fontSize: 16, fontWeight: 700, color: "#1a3a2a", marginBottom: 12 }}>Planning d'entretien</div>
           {(p.taches || []).map((task, i) => {
             const next = getNextTaskDate(p, task);
             const freq = frequencePour(task, saisonActuelle);
@@ -603,7 +666,7 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
           </div>
           {selectedDay && (
             <div style={{ marginTop: 16, background: "white", borderRadius: 14, padding: "14px 16px", border: "1px solid #e5f0e8" }}>
-              <div style={{ fontFamily: "'Georgia', serif", fontSize: 13, fontWeight: 700, color: "#1a3a2a", marginBottom: 8 }}>{new Date(calYear, calMonth, selectedDay).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })}</div>
+              <div style={{ fontSize: 13, fontWeight: 700, color: "#1a3a2a", marginBottom: 8 }}>{new Date(calYear, calMonth, selectedDay).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })}</div>
               {getTasksForDay(selectedDay).length === 0 ? <div style={{ fontSize: 13, color: "#86a892" }}>Rien de prévu 🌿</div> :
                 getTasksForDay(selectedDay).map((t, i) => (
                   <div key={i} onClick={() => { setSelectedPlant(t.plant); setView("plant"); }} style={{ fontSize: 13, color: "#374151", padding: "4px 0", cursor: "pointer" }}>{TASK_ICONS[t.task.type]} {t.plant.nom} — {t.task.type}</div>
@@ -611,7 +674,7 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
             </div>
           )}
           <div style={{ marginTop: 20, background: "white", borderRadius: 14, padding: "14px 16px", border: "1px solid #e5f0e8" }}>
-            <div style={{ fontFamily: "'Georgia', serif", fontSize: 13, fontWeight: 700, color: "#1a3a2a", marginBottom: 10 }}>Légende</div>
+            <div style={{ fontSize: 13, fontWeight: 700, color: "#1a3a2a", marginBottom: 10 }}>Légende</div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
               {Object.entries(TASK_ICONS).map(([type, icon]) => (
                 <div key={type} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
@@ -658,7 +721,7 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
     return (
       <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 200, overflowY: "auto", padding: "20px 16px" }}>
         <div style={{ background: "white", borderRadius: 20, padding: 20, maxWidth: 430, margin: "0 auto" }}>
-          <div style={{ fontFamily: "'Georgia', serif", fontSize: 18, fontWeight: 700, color: "#1a3a2a", marginBottom: 16 }}>✏️ Modifier la plante</div>
+          <div style={{ fontSize: 18, fontWeight: 700, color: "#1a3a2a", marginBottom: 16 }}>✏️ Modifier la plante</div>
           {field("Nom commun", "nom")}
           {field("Nom latin", "nom_latin")}
           {field("Emoji", "emoji")}
@@ -699,7 +762,7 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
   };
 
   return (
-    <div style={{ fontFamily: "'Helvetica Neue', sans-serif", maxWidth: 430, margin: "0 auto", background: "#f8faf8", minHeight: "100vh" }}>
+    <div style={{ fontFamily: "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif", maxWidth: 430, margin: "0 auto", background: "#f3f6f1", minHeight: "100vh", color: "#1f3d2d" }}>
       {showKeyInput && renderKeyModal()}
       {editingPlant && renderEditModal()}
       {saveError && <div style={{ position: "sticky", top: 0, zIndex: 150, background: "#fef2f2", color: "#991b1b", borderBottom: "1px solid #fca5a5", padding: "10px 14px", fontSize: 13, fontWeight: 600 }}>{saveError}</div>}
@@ -708,20 +771,18 @@ Types de tâches possibles : arrosage, engrais, rempotage, taille, brumisation. 
       {view === "plant" && renderPlant()}
       {view === "calendar" && renderCalendar()}
       {view === "backup" && renderBackup()}
+      {view === "taches" && renderTasks()}
       {view !== "add" && (
-        <div style={{ position: "fixed", bottom: 0, left: "50%", transform: "translateX(-50%)", width: "100%", maxWidth: 430, background: "white", borderTop: "1px solid #e5f0e8", display: "flex", padding: "8px 0 16px", boxShadow: "0 -4px 20px rgba(0,0,0,0.06)", zIndex: 100 }}>
-          {[{ id: "home", icon: "🌿", label: "Plantes" }, { id: "calendar", icon: "📅", label: "Calendrier" }].map(tab => (
-            <button key={tab.id} onClick={() => setView(tab.id)} style={{ flex: 1, background: "none", border: "none", cursor: "pointer", padding: "8px 0 2px", display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
-              <span style={{ fontSize: 22 }}>{tab.icon}</span>
-              <span style={{ fontSize: 10, fontWeight: 700, color: view === tab.id ? "#16a34a" : "#9ca3af" }}>{tab.label}</span>
+        <div style={{ position: "fixed", bottom: 12, left: "50%", transform: "translateX(-50%)", width: "calc(100% - 24px)", maxWidth: 406, background: "rgba(255,255,255,0.96)", backdropFilter: "blur(8px)", borderRadius: 24, display: "flex", alignItems: "center", padding: 6, boxShadow: "0 8px 30px rgba(31,61,45,0.18)", zIndex: 100 }}>
+          {[{ id: "home", icon: "🌿", label: "Plantes" }, { id: "taches", icon: "✅", label: "À faire", badge: aFaire.length }, { id: "add" }, { id: "calendar", icon: "📅", label: "Calendrier" }].map(tab => tab.id === "add" ? (
+            <button key="add" onClick={() => { setPreview(null); setImageData(null); setLoadingMsg(""); setView("add"); }} aria-label="Ajouter une plante" style={{ width: 52, height: 52, borderRadius: 18, margin: "0 4px", background: "linear-gradient(160deg, #2f6b4f, #3f8a63)", border: "none", color: "white", fontSize: 28, cursor: "pointer", boxShadow: "0 4px 14px rgba(47,107,79,0.4)", flexShrink: 0 }}>+</button>
+          ) : (
+            <button key={tab.id} onClick={() => setView(tab.id)} style={{ position: "relative", flex: 1, background: view === tab.id ? "#e6f2ea" : "none", border: "none", borderRadius: 18, cursor: "pointer", padding: "8px 0", display: "flex", flexDirection: "column", alignItems: "center", gap: 2 }}>
+              <span style={{ fontSize: 20 }}>{tab.icon}</span>
+              <span style={{ fontSize: 11, fontWeight: 700, color: view === tab.id ? "#2f6b4f" : "#8a9b90" }}>{tab.label}</span>
+              {tab.badge > 0 && <span style={{ position: "absolute", top: 4, right: "calc(50% - 22px)", background: "#ea580c", color: "white", borderRadius: 999, fontSize: 10, fontWeight: 800, minWidth: 18, height: 18, display: "flex", alignItems: "center", justifyContent: "center", padding: "0 5px" }}>{tab.badge}</span>}
             </button>
           ))}
-          <button onClick={() => { setPreview(null); setImageData(null); setLoadingMsg(""); setView("add"); }} style={{ flex: 1, background: "none", border: "none", cursor: "pointer", padding: "4px 0 2px", display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
-            <div style={{ width: 48, height: 48, borderRadius: 14, background: "linear-gradient(135deg, #16a34a, #15803d)", display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 4px 14px rgba(22,163,74,0.4)", marginTop: -16 }}>
-              <span style={{ fontSize: 24, color: "white" }}>+</span>
-            </div>
-            <span style={{ fontSize: 10, fontWeight: 700, color: "#16a34a" }}>Ajouter</span>
-          </button>
         </div>
       )}
     </div>
